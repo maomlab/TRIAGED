@@ -62,7 +62,7 @@ def validate_config(config):
     predictions_csv = os.path.join(records_dir, 'predictions.csv')
     
     if not os.path.exists(experimental_csv):
-        raise FileNotFoundError(f"Not found: {experimental_csv}")
+        print(f"[INFO] No experiment_readouts.csv found — metrics/plots will be skipped.")
     if not os.path.exists(predictions_csv):
         raise FileNotFoundError(f"Not found: {predictions_csv}")
     if 'CIF_DIR' in config and not os.path.isdir(config['CIF_DIR']):
@@ -275,23 +275,28 @@ def run_plip_analysis(cif_dir, output_dir, protein_name, records, COVALENT, rece
 
 
 def save_outputs(df_averaged, df_merged, metrics, output_dir):
-    """Save CSV outputs and metrics JSON."""
-    
+    """Save CSV outputs and metrics JSON.
+    df_merged and metrics may be None when no experimental data is available.
+    """
+
     df_averaged.to_csv(os.path.join(output_dir, 'predictions_averaged.csv'), index=False)
-    df_merged.to_csv(os.path.join(output_dir, 'predictions_merged.csv'), index=False)
-    
-    with open(os.path.join(output_dir, 'metrics.json'), 'w') as f:
-        json.dump(metrics, f, indent=2)
-    
-    with open(os.path.join(output_dir, 'summary.txt'), 'w') as f:
-        f.write("Boltz Analysis Summary\n")
-        f.write("=" * 60 + "\n\n")
-        f.write("Performance Metrics:\n")
-        f.write("-" * 40 + "\n")
-        for key, value in metrics.items():
-            if isinstance(value, (int, float)):
-                f.write(f"{key:30s}: {value:.4f}\n")
-    
+
+    if df_merged is not None:
+        df_merged.to_csv(os.path.join(output_dir, 'predictions_merged.csv'), index=False)
+
+    if metrics is not None:
+        with open(os.path.join(output_dir, 'metrics.json'), 'w') as f:
+            json.dump(metrics, f, indent=2)
+
+        with open(os.path.join(output_dir, 'summary.txt'), 'w') as f:
+            f.write("Boltz Analysis Summary\n")
+            f.write("=" * 60 + "\n\n")
+            f.write("Performance Metrics:\n")
+            f.write("-" * 40 + "\n")
+            for key, value in metrics.items():
+                if isinstance(value, (int, float)):
+                    f.write(f"{key:30s}: {value:.4f}\n")
+
     print(f"Saved outputs to {output_dir}")
 
 
@@ -334,21 +339,28 @@ def main():
     df_averaged = average_replicates(df_predictions, protein_name)
     df_predictions = df_predictions.dropna(subset=[score_col])
 
-    print("\nLoading experimental data...")
-    df_experimental = pd.read_csv(experimental_csv)
-    exp_col = f"mean_{protein_name.lower()}_log_ic50 (uM)"
-    
-    if exp_col not in df_experimental.columns:
-        raise KeyError(f"IC50 column not found. Available: {list(df_experimental.columns)}")
-    
-    df_experimental = df_experimental.dropna(subset=[exp_col])
-    df_merged = merge_with_experimental(df_averaged, df_experimental, exp_col)
-    
-    print("\n" + "=" * 80)
-    import ipdb; ipdb.set_trace()
-    metrics, _ = compute_metrics_and_plots(
-        df_merged, score_col, exp_col, topN, run_name, run_output_dir
-    )
+    # Experimental data is optional — skip metrics/plots if file absent
+    df_merged = None
+    metrics   = None
+    exp_col   = f"mean_{protein_name.lower()}_log_ic50 (uM)"
+
+    if os.path.exists(experimental_csv):
+        print("\nLoading experimental data...")
+        df_experimental = pd.read_csv(experimental_csv)
+
+        if exp_col not in df_experimental.columns:
+            print(f"[WARNING] IC50 column '{exp_col}' not found in experiment_readouts.csv. "
+                  f"Available: {list(df_experimental.columns)}. Skipping metrics.")
+        else:
+            df_experimental = df_experimental.dropna(subset=[exp_col])
+            df_merged = merge_with_experimental(df_averaged, df_experimental, exp_col)
+
+            print("\n" + "=" * 80)
+            metrics, _ = compute_metrics_and_plots(
+                df_merged, score_col, exp_col, topN, run_name, run_output_dir
+            )
+    else:
+        print("\n[INFO] Skipping experimental merge and metrics (no experiment_readouts.csv).")
     
     if cif_dir:
         print("\n" + "=" * 80)

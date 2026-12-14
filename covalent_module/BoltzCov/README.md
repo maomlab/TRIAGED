@@ -1,62 +1,92 @@
-# Boltz2 Inference for Covalent Docking
+# BoltzCov
 
-Environment required: ccd_pkl and boltz2 (need to upload yaml of the environemnt after testing)
-Environment requied to run `single_inference.py` and `submit_jobs.py` is ccd_pkl 
-Set environmental variables in setup_environment.sh 
+Core Python package for covalent docking with Boltz-2. Provides preprocessing utilities, job management, and structural/ML analysis tools.
 
-## Single Ligand Inference 
+All scripts are intended to be imported by the top-level pipeline scripts (`0_main.py`, `1_organize.py`, `2_analysis.py`) or used interactively via the tutorial notebook. **Do not run these modules directly as entry points.**
 
-The following script can be used to perform docking of a single covalent ligand to a protein with Boltz2.
-This script requires a GPU to run. Can be run with and without SLURM. If using SLURM, please set SLURM arguments appropriately in slurm template (example: slurm_args.sh).
+---
 
-### `covalent_module/single_inference.py`
-Run predictions in command-line from the project directory (eg. `TRIAGED/`):
-    `python -m covalent_module.single_inference [OPTIONS]`
+## Submodules
 
-#### Input Format
-| Argument   | Type | Required | Description               |
-|-------------|------|-----------|---------------------------|
-| `--prot_file`     | `str`   | Yes      | Path to a PDB file.                  |
-| `--res_idx`       | `int`   | Yes      | Index of the residue to be covalently targeted by a covalent ligand. Starting at 1. Please confirm index matches expected residue in sequence/PDB provided. |         
-| `--lig_chain`    | `str`   | No      | Chain interacting with ligand in PDB file. Default is 'A'. |                          
-| `--msa_path` | `str` | No | Path to MSA file in csv format. If not provided, msa server will be used. |
-| `--smiles` | `str` | Yes | SMILES of ligand. Will be processed to remove leaving group before docking. |
-| `--id` | `str` | Yes | Compound ID for the ligand. | 
-| `--outdir`       | `str`    | Yes      | Main output directory for Boltz. |
-| `--slurm` | `str` | No | Path to SLURM template file. Default: None. |
+### `preprocessing/`
+Converts raw protein/ligand inputs into the YAML format Boltz-2 requires.
 
-#### Example Usage
-``` bash
-python -m covalent_module.single_inference -p covalent_module/test/single/5MAJ.pdb -r 25 -c A -m /home/ymanasa/turbo/ymanasa/opt/maom_boltz/covalent_module/test/single/5MAJ_msa.csv -i Y7FCI -s "O=C(N[C@@H](CC1=CC(C)=CC=C1)C(NCC#N)=O)C2=CC(C(C)(C)C)=NN2C" -o /home/ymanasa/turbo/ymanasa/opt/maom_boltz/covalent_module/test/single
+| File | Purpose |
+|------|---------|
+| `setup_cov_yamls.py`    | Builds YAML input files for **covalent** ligands |
+| `setup_noncov_yamls.py` | Builds YAML input files for **non-covalent** ligands |
+| `make_csv_for_yaml.py`  | Prepares intermediate CSV consumed by YAML setup scripts |
+| `ccd_utils.py`          | Creates CCD pkl files from SMILES; handles leaving-group removal |
+| `covalent_utils.py`     | Detects warhead type and covalent attachment atom |
+| `fasta_utils.py`        | Extracts FASTA sequences from PDB files |
+| `pdb_to_fasta.py`       | CLI wrapper for `fasta_utils` |
+
+### `run_boltz/`
+Manages Boltz-2 model weights and SLURM job submission.
+
+| File | Purpose |
+|------|---------|
+| `pull_boltz2_weights.py` | Downloads / verifies Boltz-2 model weights |
+| `submit_job.py`          | Generates per-ligand SLURM scripts and submits them |
+
+### `update_ligands/`
+Keeps the local prediction records in sync with CDD Vault and reorganizes Boltz-2 output.
+
+| File | Purpose |
+|------|---------|
+| `pull_cdd_ligs.py`       | Fetches ligands and experimental readouts from CDD Vault |
+| `update_predictions.py`  | Parses Boltz-2 output, reorganizes CIF/YAML files, updates `predictions.csv` |
+
+### `featurization/`
+Generates structural and chemical features from docking predictions.
+
+| File | Purpose |
+|------|---------|
+| `0_featurization.py`  | Orchestrates IFP generation and R-group decomposition |
+| `get_files.py`        | Collects `.cif` / `.pdb` prediction files |
+| `get_preds.py`        | Loads predictions CSV |
+| `ifp_processing.py`   | Post-processes PLIP interaction fingerprints |
+| `r_decomp.py`         | R-group decomposition and fragment-level property calculation |
+| `r_group.ipynb`       | Interactive R-group visualization |
+
+### `model_analysis/`
+Trains and evaluates ML models that predict activity from structural features.
+
+| File | Purpose |
+|------|---------|
+| `0_ablation.py`    | Feature ablation study across model types |
+| `1_models.py`      | Full model training, cross-validation, and export |
+| `metrics.py`       | Classification and regression metric helpers |
+| `plotting.py`      | Shared plotting utilities for model outputs |
+| `SAR.py`           | Structure–activity relationship analysis and visualization |
+| `shap_analysis.py` | SHAP feature importance for trained models |
+
+### `analysis/`
+Structural and confidence-score analysis of Boltz-2 predictions.
+
+| File | Purpose |
+|------|---------|
+| `analyze_boltz_preds.py` | Parses confidence scores, ranks compounds, generates plots |
+| `analysis_utils.py`      | Metric calculation, affinity scatter plots, curve fitting |
+| `rmsd.py`                | RMSD calculation between predicted and reference structures |
+| `run_plip.py`            | Runs PLIP and collects per-residue interaction fingerprints |
+
+---
+
+## Tutorial
+
+A worked example using the **5MAJ** crystal structure is in [`tutorial/`](tutorial/). It walks through both a single-ligand run and a small virtual-screening batch, and includes example input files so you can reproduce the run without any external data.
+
+See [`tutorial/README.md`](tutorial/README.md) for setup and usage instructions.
+
+---
+
+## Environment
+
+The `ccd_pkl` conda environment is required for all modules in this package. Install it from the project root:
+
+```bash
+conda env create -f covalent_module/ccd_pkl.yml
 ```
 
-## Running Virtual Screening
-
-The following are scripts to run inference with Boltz2 for docking covalent ligands into covalent proteins. 
-The main script, `submit_jobs.py`, is written to support SLURM job management on GreatLakes clusters in a virtual screening scenario. 
-
-### `covalent_module/submit_jobs.py`
-Run predictions in command-line from the project directory (eg. `TRIAGED/`):
-    `python -m covalent_module.submit_jobs [OPTIONS]`
-
-#### Input Format
-| Argument   | Type | Required | Description               |
-|-------------|------|-----------|---------------------------|
-| `--name`          | `str`   | Yes      | Unique name of protein. |
-| `--prot_file`     | `str`   | Yes      | Path to either a PDB file or a TXT file with a single sequence.   |
-| `--res_idx`       | `int`   | Yes      | Index of the residue to be covalently targeted by a covalent ligand. Starting at 1.   |         
-| `--lig_chain`    | `str`   | Yes      | Chain interacting with ligand in PDB file. Single character.        |                              
-| `--lig_csv`       | `bool`  | Yes      | Path to CSV with Ligand info. Do not include any headers. Rows must have `Compound ID,SMILES` info. |
-| `--msa_path` | `str` | No | Path to MSA file in csv format. If not provided, msa server will be used. |
-| `--ccd_db`       | `str`    | No      | Path to output CSV. Will be formatted to work with setup_cov_job.py. Path to directory with covalent compound pkl files. Default: `/home/$USER/.boltz/mols`.        |
-| `--slurm`         | `str`    | No        | Path to SLURM template file. Default: `covalent_module/covalent_slurm.sh` |
-| `--debug` | `str` | No | If set, files will not be rewritten, just submitting slurm boltz job. Default=False. | 
-| `--outdir`       | `str`    | Yes      | Main output directory for all jobs. |
-
-#### Example Usage
-``` bash
-python -m covalent_module.submit_jobs -n 5MAJ -p covalent_module/example_input/5MAJ.pdb -r 25 -c A -l covalent_module/example_input/test_ligs.csv -o covalent_module/test/
-```
-
-Examples of run input can be found in `covalent_module/example_input`
-Examples of run output can be found in `covalent_module/test`
+Boltz-2 inference itself requires the separate `boltz2` environment (GPU required). See the [top-level README](../README.md) for full setup instructions.
