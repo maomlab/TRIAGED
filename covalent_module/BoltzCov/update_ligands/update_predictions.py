@@ -1,51 +1,51 @@
-# use boltz_analysis_env 
+# use boltz_analysis_env
 
 import pandas as pd
-import os 
-import glob     
+import os
+import glob
 import shutil
 import json
-import math 
+import math
 
 def fetch_new(pred_df, metadata_df, protein, min_replicates=3):
     '''
     Checks if predictions of compounds are in predictions.csv records.
     Works with long-format predictions.csv (with 'protein' column).
     Does NOT check if .cif file of final prediction is present.
-    
+
     pred_df: df with names of molecules, confidence values and predictions (long format)
     metadata_df: df with all compound information
     protein: any name for the protein. taken from pdb file name.
     min_replicates: minimum number of non-NaN predictions required (default: 3)
-    Returns DataFrame of new compounds that have no predictions yet OR have fewer than min_replicates. 
+    Returns DataFrame of new compounds that have no predictions yet OR have fewer than min_replicates.
     '''
-    
+
     # Filter predictions for this specific protein
     prot_preds = pred_df[pred_df['protein'] == protein].copy()
     pred_col = 'pred_log10ic50'  # Column name without protein suffix
-    
+
     # If pred_col doesn't exist, return all compounds as new
     if pred_col not in prot_preds.columns:
         return metadata_df[['substance_id', 'inchi_key', 'smiles']].copy()
-    
+
     # Count non-NaN predictions per compound for this protein
     pred_counts = prot_preds.groupby(['substance_id', 'inchi_key'])[pred_col].apply(
         lambda x: x.notna().sum()
     ).reset_index(name='pred_count')
-    
+
     # Merge metadata with prediction counts
     merged = metadata_df.merge(
         pred_counts,
-        on=['substance_id', 'inchi_key'], 
+        on=['substance_id', 'inchi_key'],
         how='left'
     )
-    
+
     # Fill NaN counts with 0 (compounds with no predictions)
     merged['pred_count'] = merged['pred_count'].fillna(0)
-    
+
     # Keep compounds with no predictions OR fewer than min_replicates
     no_pred_prot = merged[merged['pred_count'] < min_replicates][['substance_id', 'inchi_key', 'smiles']]
-    
+
     return no_pred_prot
 
 def check_attempted(error_df, dock_compounds):
@@ -55,40 +55,55 @@ def check_attempted(error_df, dock_compounds):
     '''
     # Anti-join: keep only rows NOT in error_df
     dock_compounds = dock_compounds.merge(
-        error_df[['substance_id', 'inchi_key']], 
-        on=['substance_id', 'inchi_key'], 
-        how='left', 
+        error_df[['substance_id', 'inchi_key']],
+        on=['substance_id', 'inchi_key'],
+        how='left',
         indicator=True
     )
     dock_compounds = dock_compounds[dock_compounds['_merge'] == 'left_only']
     dock_compounds = dock_compounds.drop('_merge', axis=1)
-    
+
     return dock_compounds
 
 def get_identifier(pkl_id, boltz_cache_prot, record_path):
     '''
     Gets unique identifier information about molecule.
-    
-    :param pkl_id: ID generated during yaml and pkl creation before docking. 
-    :param boltz_cache_prot: Path to raw predictions for a given protein.
-    :param record_path: Path to metadata.csv record.
-    '''
 
-    metadata_record = os.path.join(record_path, 'metadata.csv')
-    metadata_df = pd.read_csv(metadata_record)
+    If metadata.csv exists in record_path, uses it for inchi_key and vault_mol_id.
+    Otherwise falls back to the ligand cache CSV (columns inchi_key / vault_mol_id
+    if present, else substance_id / None).
+
+    :param pkl_id: ID generated during yaml and pkl creation before docking.
+    :param boltz_cache_prot: Path to raw predictions for a given protein.
+    :param record_path: Path to record directory (metadata.csv is optional).
+    '''
     csv_files = glob.glob(os.path.join(boltz_cache_prot, '*.csv'))
-    if csv_files: ligand_cache_csv = csv_files[0] # temp csv that was generating before boltz run to make yamls 
+    if csv_files:
+        ligand_cache_csv = csv_files[0]  # temp csv generated before boltz run to make yamls
     ligand_csv_df = pd.read_csv(ligand_cache_csv)
 
-    # Get compound info
-    if len(pkl_id) <= 5: 
+    # Resolve substance_id from pkl_id
+    if len(pkl_id) <= 5:
         substance_id = ligand_csv_df[ligand_csv_df['pkl_id'] == pkl_id]['substance_id'].iloc[0]
     else:
         substance_id = pkl_id
-    
-    meta_row = metadata_df[metadata_df['substance_id'] == substance_id].iloc[0]
-    inchi_key = meta_row['inchi_key']
-    vault_mol_id = meta_row['vault_mol_id']
+
+    # Use metadata.csv when available; otherwise fall back to ligand CSV columns
+    metadata_record = os.path.join(record_path, 'metadata.csv')
+    if os.path.exists(metadata_record):
+        metadata_df = pd.read_csv(metadata_record)
+        meta_row = metadata_df[metadata_df['substance_id'] == substance_id].iloc[0]
+        inchi_key = meta_row['inchi_key']
+        vault_mol_id = meta_row['vault_mol_id']
+    else:
+        # Fall back to ligand CSV columns if present
+        lig_row = ligand_csv_df[ligand_csv_df['substance_id'] == substance_id]
+        if not lig_row.empty:
+            inchi_key = lig_row['inchi_key'].iloc[0] if 'inchi_key' in ligand_csv_df.columns else substance_id
+            vault_mol_id = lig_row['vault_mol_id'].iloc[0] if 'vault_mol_id' in ligand_csv_df.columns else None
+        else:
+            inchi_key = substance_id
+            vault_mol_id = None
 
     return substance_id, inchi_key, vault_mol_id
 
@@ -123,7 +138,7 @@ def read_boltz_predictions(predictions_dir):
             with open(affinity_file, 'r') as af:
                 affinity_data = json.load(af)
                 affinity_pred_value = affinity_data.get("affinity_pred_value", None)
-                ic50_nm = (10 ** affinity_pred_value) * 1000 
+                ic50_nm = (10 ** affinity_pred_value) * 1000
                 pred_pic50 = -math.log10((10 ** affinity_pred_value) * 1e-6)
                 affinity_probability_binary = affinity_data.get("affinity_probability_binary", None)
 
@@ -162,35 +177,35 @@ def read_boltz_predictions(predictions_dir):
     return pd.DataFrame(data)
 
 def update_preds(pkl_id, boltz_cache_prot, record_path, protein_name, VERBOSE=False):
-    ''' 
+    '''
     Update predictions in predictions.csv. Each run creates a unique row (no averaging).
     Now saves data in long format with a 'protein' column.
     '''
     boltz_preds = read_boltz_predictions(predictions_dir=boltz_cache_prot)
-    
-    new_pred = boltz_preds[boltz_preds['compound_id'] == pkl_id]
+
+    new_pred = boltz_preds[boltz_preds['substance_id'] == pkl_id]
     if new_pred.empty:
         return
-    
+
     new_pred = new_pred.iloc[0]
-    
+
     substance_id, inchi_key, vault_mol_id = get_identifier(pkl_id, boltz_cache_prot, record_path)
-    
+
     pred_path = glob.glob(f'{boltz_cache_prot}/*/boltz_results_*/predictions/{pkl_id}*')
     if pred_path:
         boltz_runID = pred_path[0].split('/')[-4]
     else:
         boltz_runID = None
-    
+
     if len(pkl_id) <= 5: # covalent
         predictions_csv = os.path.join(record_path, 'predictions.csv')
-    else: 
+    else:
         predictions_csv = os.path.join(record_path, 'noncov_predictions.csv')
 
     numeric_cols = ['Pred log10(IC50)', 'Pred pIC50', 'Binding Probability', 'Confidence Score',
-                    'PTM', 'IPTM', 'Ligand IPTM', 'Protein IPTM', 'Complex pLDDT', 
+                    'PTM', 'IPTM', 'Ligand IPTM', 'Protein IPTM', 'Complex pLDDT',
                     'Complex iPLDDT', 'Complex PDE', 'Complex iPDE']
-    
+
     # Create new row WITHOUT protein suffix on metric columns
     # Add 'protein' as a separate column instead
     prediction_data = pd.DataFrame([{
@@ -199,10 +214,10 @@ def update_preds(pkl_id, boltz_cache_prot, record_path, protein_name, VERBOSE=Fa
         'vault_mol_id': vault_mol_id,
         'boltz_runID': boltz_runID,
         'protein': protein_name,  # Add protein as a separate column
-        **{col.lower().replace(" ", "_").replace("(", "").replace(")", ""): new_pred[col] 
+        **{col.lower().replace(" ", "_").replace("(", "").replace(")", ""): new_pred[col]
            for col in numeric_cols if col in new_pred.index}
     }])
-    
+
     # Append new row (no averaging, boltz_runID makes each row unique)
     if os.path.exists(predictions_csv):
         old_preds = pd.read_csv(predictions_csv)
@@ -210,25 +225,25 @@ def update_preds(pkl_id, boltz_cache_prot, record_path, protein_name, VERBOSE=Fa
             updated_preds = pd.concat([old_preds, prediction_data], ignore_index=True)
             updated_preds.to_csv(predictions_csv, index=False)
             if VERBOSE: print(f'Updated predictions for {substance_id}, {boltz_runID}')
-        else: 
+        else:
             if VERBOSE: print(f'Prediction present for {substance_id}, {boltz_runID}')
     else:
         prediction_data.to_csv(predictions_csv, index=False)
 
 def check_pred(run_cache_prot, record_path, VERBOSE, protein_name, COVALENT=True):
     '''
-    Given the path to raw predictions, check if .cif was produced or not. 
+    Given the path to raw predictions, check if .cif was produced or not.
     Updates errored.csv and predictions.csv.
     '''
     error_record = os.path.join(record_path, 'errored.csv')
 
     csv_files = glob.glob(os.path.join(run_cache_prot, '*.csv'))
-    if csv_files: 
+    if csv_files:
         ligand_cache_csv = csv_files[0]
     else:
         print(f"No ligand CSV found in {run_cache_prot}")
         return
-        
+
     ligand_csv_df = pd.read_csv(ligand_cache_csv)
 
     if COVALENT:
@@ -237,48 +252,53 @@ def check_pred(run_cache_prot, record_path, VERBOSE, protein_name, COVALENT=True
             json_files = glob.glob(f'{run_cache_prot}/*/boltz_results_*/predictions/{pkl_id}*/*.json')
             has_both = len(cif_files) > 0 and len(json_files) > 0
 
-            # Get compound info
+            # get_identifier now handles missing metadata.csv gracefully
             substance_id, inchi_key, vault_mol_id = get_identifier(pkl_id, run_cache_prot, record_path)
 
             if has_both:
-                update_preds(pkl_id, run_cache_prot, record_path, protein_name, VERBOSE)  
-            else: 
+                update_preds(pkl_id, run_cache_prot, record_path, protein_name, VERBOSE)
+            else:
                 error_data = pd.DataFrame([{
                     'substance_id': substance_id,
                     'inchi_key': inchi_key,
                     'vault_mol_id': vault_mol_id
                 }])
-                if os.path.exists(error_record): 
+                if os.path.exists(error_record):
                     error_data.to_csv(error_record, mode='a', header=False, index=False)
-                else: 
+                else:
                     error_data.to_csv(error_record, mode='w', header=True, index=False)
                 if VERBOSE: print(f"Added {substance_id} to errored.csv")
-    else: # noncovalent
+
+    else:  # noncovalent
         for substance_id in ligand_csv_df['pkl_id']:
             cif_files = glob.glob(f'{run_cache_prot}/*/boltz_results_*/predictions/{substance_id}*/*.cif')
             json_files = glob.glob(f'{run_cache_prot}/*/boltz_results_*/predictions/{substance_id}*/*.json')
             has_both = len(cif_files) > 0 and len(json_files) > 0
 
             if has_both:
-                update_preds(substance_id, run_cache_prot, record_path, protein_name, VERBOSE)  
-            else: 
+                update_preds(substance_id, run_cache_prot, record_path, protein_name, VERBOSE)
+            else:
+                # Resolve inchi_key and vault_mol_id — previously these were undefined
+                # in the noncovalent branch; get_identifier handles missing metadata.csv
+                _, inchi_key, vault_mol_id = get_identifier(substance_id, run_cache_prot, record_path)
                 error_data = pd.DataFrame([{
                     'substance_id': substance_id,
                     'inchi_key': inchi_key,
                     'vault_mol_id': vault_mol_id
                 }])
-                if os.path.exists(error_record): 
+                if os.path.exists(error_record):
                     error_data.to_csv(error_record, mode='a', header=False, index=False)
-                else: 
+                else:
                     error_data.to_csv(error_record, mode='w', header=True, index=False)
                 if VERBOSE: print(f"Added {substance_id} to errored.csv")
+
     print("Record updates complete.")
 
 def reorg_preds(run_cache_prot, ligand_df, output_temp, VERBOSE):
     '''
     Copy .cif and .yaml files to output directory for successful predictions.
     Files are renamed to boltz_runID_substanceID format.
-    
+
     run_cache_prot: base directory containing per-compound prediction folders
     ligand_df: DataFrame with 'pkl_id' and optionally 'substance_id' columns
     output_temp: /run_cache_prot/temp/protein_name
@@ -398,7 +418,7 @@ def reorg_reps(output_temp, output_dir, protein_name):
             os.makedirs(os.path.join(new_rep, 'yamls'), exist_ok=True)
             existing_reps.append(new_rep)
             print(f"Created {new_rep}")
-            _copy_pair(cif, new_rep)    
+            _copy_pair(cif, new_rep)
 
 def remove_pkls(boltz_cache, run_cache_prot, VERBOSE):
 
@@ -410,7 +430,7 @@ def remove_pkls(boltz_cache, run_cache_prot, VERBOSE):
         pkl_file = os.path.join(boltz_cache, 'mols', f'{pkl_id}.pkl')
         if os.path.exists(pkl_file):
             os.remove(pkl_file)
-    
+
     if VERBOSE: print(f"Deleted all generated pkls.")
 
 
@@ -418,21 +438,21 @@ def get_protein_stats(pred_df, protein=None):
     """
     Get statistics about predictions for each protein.
     Useful for monitoring progress across different proteins.
-    
+
     Args:
         pred_df: predictions DataFrame (long format with 'protein' column)
         protein: specific protein to analyze (None = all proteins)
-    
+
     Returns:
         DataFrame with stats per protein
     """
     if 'protein' not in pred_df.columns:
         print("Warning: 'protein' column not found. Cannot generate protein stats.")
         return None
-    
+
     if protein:
         pred_df = pred_df[pred_df['protein'] == protein]
-    
+
     stats = pred_df.groupby('protein').agg({
         'substance_id': 'count',  # Total rows
         'pred_log10ic50': lambda x: x.notna().sum(),  # Non-null predictions
@@ -442,5 +462,5 @@ def get_protein_stats(pred_df, protein=None):
         'pred_log10ic50': 'valid_predictions',
         'boltz_runID': 'unique_runs'
     })
-    
+
     return stats

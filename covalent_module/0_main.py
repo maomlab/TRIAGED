@@ -26,6 +26,13 @@ from BoltzCov.run_boltz import pull_boltz2_weights
 _REQUIRED_CSV_COLS = {'substance_id', 'smiles'}
 
 
+def _strip_df(df: pd.DataFrame) -> pd.DataFrame:
+    """Strip leading/trailing whitespace (including tabs) from all string columns."""
+    for col in df.select_dtypes(include='object').columns:
+        df[col] = df[col].str.strip()
+    return df
+
+
 def _load_local_ligands(smiles_input: str | None, smiles_csv: str | None) -> pd.DataFrame:
     """
     Build a ligand DataFrame from local inputs (no CDD required).
@@ -43,6 +50,7 @@ def _load_local_ligands(smiles_input: str | None, smiles_csv: str | None) -> pd.
         if not os.path.exists(smiles_csv):
             raise FileNotFoundError(f"SMILES_CSV not found: {smiles_csv}")
         df = pd.read_csv(smiles_csv)
+        df = _strip_df(df)  # remove tabs/whitespace from all string columns
         missing = _REQUIRED_CSV_COLS - set(df.columns)
         if missing:
             raise ValueError(
@@ -64,7 +72,7 @@ def _load_local_ligands(smiles_input: str | None, smiles_csv: str | None) -> pd.
         inchi = MolToInchi(mol)
         inchi_key = InchiToInchiKey(inchi)
         return pd.DataFrame([{'substance_id': 'LIG_0001', 'smiles': smiles_input, 'inchi': inchi, 'inchi_key': inchi_key}])
-    
+
     raise ValueError(
         "Local mode requires either SMILES_INPUT (a SMILES string) or "
         "SMILES_CSV (path to a CSV with columns [substance_id, smiles])."
@@ -222,6 +230,7 @@ def main(args):
             syn_include=syn_include,
             syn_exclude=syn_exclude,
         )
+        new_metadata_df = _strip_df(new_metadata_df)  # sanitize CDD data too
     else:
         source = cfg['smiles_csv'] or "SMILES_INPUT"
         print(f"1. Loading ligands from local source: {source}")
@@ -320,6 +329,25 @@ def main(args):
         print(f"   Docking {len(dock_compounds)} compound(s). Cancel in 5 seconds to abort.")
         time.sleep(5)
 
+    # ── ensure inchi_key is present (required by submit_job) ─────────────────
+    if 'inchi_key' not in dock_compounds.columns:
+        from rdkit import Chem
+        from rdkit.Chem.inchi import MolToInchi, InchiToInchiKey
+
+        def _smiles_to_inchi_key(smi):
+            try:
+                mol = Chem.MolFromSmiles(smi)
+                return InchiToInchiKey(MolToInchi(mol)) if mol else None
+            except Exception:
+                return None
+
+        dock_compounds = dock_compounds.copy()
+        dock_compounds['inchi_key'] = dock_compounds['smiles'].map(_smiles_to_inchi_key)
+        if VERBOSE:
+            missing = dock_compounds['inchi_key'].isna().sum()
+            if missing:
+                print(f"   [WARNING] Could not compute InChIKey for {missing} compound(s).")
+
     # ── step 4: submit docking jobs ───────────────────────────────────────────
     from BoltzCov.run_boltz import submit_job
 
@@ -364,5 +392,5 @@ if __name__ == "__main__":
         help="Path to JSON configuration file.",
     )
     args = parser.parse_args()
-    
+
     main(args)

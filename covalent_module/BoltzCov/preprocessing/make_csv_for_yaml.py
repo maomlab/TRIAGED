@@ -130,7 +130,13 @@ def generate_csv(prot_file, ligand_df, run_cache, boltz_cache, res_idx, ligand_c
                 continue 
             
              # makes pkl file
-            covalent_utils.process_covalent_smiles(ccd_db=boltz_cache_pkls, smiles=smiles_no_lg, compound_id=pkl_id) 
+                       # makes pkl file
+            try:
+                covalent_utils.process_covalent_smiles(ccd_db=boltz_cache_pkls, smiles=smiles_no_lg, compound_id=pkl_id)
+            except (ValueError, RuntimeError) as e:
+                print(f"[SKIP] {substance_id}: 3D generation failed for smiles_no_lg '{smiles_no_lg}': {e}")
+                continue
+
             # update tmp_csv
             writer.writerow([smiles_no_lg, substance_id, pkl_id, wh_found, lig_atom, seq, int(res_idx), res_name, res_atom])
 
