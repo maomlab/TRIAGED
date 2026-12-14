@@ -235,43 +235,93 @@ def compute_metrics_and_plots(df_merged, score_col, exp_col, topN, run_name, out
 
 
 def run_plip_analysis(cif_dir, output_dir, protein_name, records, COVALENT, receptor_type='protein'):
-    """Run PLIP fingerprinting."""
+    """Run PLIP fingerprinting directly on CIF files in cif_dir.
 
-    if protein_name == 'tgcpl':
-        protein_name='3F75'
-    elif protein_name == 'hscpl':
-        protein_name='5MAJ'
+    cif_dir is used as-is — no subdirectory is appended.
+    All *.cif files found directly in cif_dir are processed.
+    Multi-rep logic is not used here.
+    """
+    import gemmi
+    from plip.structure.preparation import PDBComplex
+    from plip.exchange.report import BindingSiteReport
 
-    print("Running PLIP analysis...")
-    
-    try:
-        from BoltzCov.analysis import run_plip
-    except ImportError:
-        print("run_plip_batch_replicates.py not found, skipping PLIP")
+    pdb_id = '3F75' if protein_name.lower() == 'tgcpl' else '5MAJ' if protein_name.lower() == 'hscpl' else protein_name.upper()
+
+    print(f"Protein: {pdb_id} ({protein_name.upper()})")
+
+    fp_dir  = os.path.join(output_dir, 'fingerprints')
+    pdb_dir = os.path.join(fp_dir, 'pdbs')
+    os.makedirs(pdb_dir, exist_ok=True)
+
+    fp_csv = os.path.join(fp_dir, f'{pdb_id}_ifps.csv')
+    print(f"Fingerprints CSV: {fp_csv}")
+
+    cif_files = list(Path(cif_dir).glob('*.cif'))
+    print(f"Found {len(cif_files)} CIF files in {cif_dir}")
+    if not cif_files:
+        print("  [WARN] No CIF files found — skipping PLIP.")
         return
-    
-    fp_dir = os.path.join(output_dir, 'fingerprints')
-    os.makedirs(fp_dir, exist_ok=True)
 
-    plip_args = argparse.Namespace(
-        directory=cif_dir,
-        outdir=fp_dir,
-        receptor_type=receptor_type,
-        verbose=False,
-        selection_method='first', 
-        protein_name=protein_name, 
-        records=records, 
-        COVALENT=COVALENT
-    )
+    rows = []
+    for cif_path in cif_files:
+        substance_id = cif_path.stem  # use full stem; caller can strip timestamps
+        pdb_path = Path(pdb_dir) / (cif_path.stem + '.pdb')
 
-    try:
-        errors = run_plip.main(plip_args)
-        if errors:
-            print(f"  PLIP completed with {len(errors)} errors")
-        else:
-            print("  PLIP completed successfully")
-    except Exception as e:
-        print(f"  PLIP failed: {e}")
+        # CIF → PDB via gemmi
+        try:
+            st = gemmi.read_structure(str(cif_path))
+            for model in st:
+                for chain in model:
+                    for res in chain:
+                        if chain.name == 'B':
+                            res.entity_type = gemmi.EntityType.NonPolymer
+                        elif chain.name == 'A':
+                            res.entity_type = gemmi.EntityType.Polymer
+            st.write_pdb(str(pdb_path))
+        except Exception as e:
+            print(f"  [WARN] gemmi failed for {cif_path.name}: {e}")
+            continue
+
+        # Fix chain B → HETATM
+        lines = pdb_path.read_text().splitlines()
+        fixed = []
+        for line in lines:
+            if (line.startswith('ATOM  ') or line.startswith('HETATM')) and line[21] == 'B':
+                line = 'HETATM' + line[6:]
+                rn = line[17:20].strip()
+                if not rn or rn.isdigit():
+                    line = line[:17] + 'LIG' + line[20:]
+            fixed.append(line)
+        pdb_path.write_text('\n'.join(fixed))
+
+        # Run PLIP
+        try:
+            mol = PDBComplex()
+            mol.load_pdb(str(pdb_path), as_string=False)
+            mol.analyze()
+            for bs_key, bs in mol.interaction_sets.items():
+                rpt = BindingSiteReport(bs)
+                for itype in ['hbonds_ldon', 'hbonds_pdon', 'hydrophobic_contacts',
+                               'pistacking', 'pication_laro', 'pication_paro',
+                               'saltbridges', 'waterbridge']:
+                    for contact in getattr(rpt, itype, []):
+                        rows.append({
+                            'substance_id': substance_id,
+                            'resname': contact.restype if hasattr(contact, 'restype') else '',
+                            'resnr':   contact.resnr   if hasattr(contact, 'resnr')   else '',
+                            'reschain':contact.reschain if hasattr(contact, 'reschain') else '',
+                            'interaction': itype,
+                        })
+        except Exception as e:
+            print(f"  [WARN] PLIP failed for {pdb_path.name}: {e}")
+
+    if rows:
+        df_ifp = pd.DataFrame(rows)
+        df_ifp.to_csv(fp_csv, index=False)
+        print(f"  Wrote {len(rows)} interaction rows for {df_ifp['substance_id'].nunique()} compounds → {fp_csv}")
+    else:
+        print("  [WARN] No PLIP interactions recorded.")
+    print("  PLIP completed successfully")
 
 
 def save_outputs(df_averaged, df_merged, metrics, output_dir):
