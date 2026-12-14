@@ -282,12 +282,23 @@ def get_link_atoms(parent_file, records_csv):
 # Covalent LIGAND functions
 ##################################################################################
 
-WARHEAD_REACTIONS = { "nitrile": "[C:3][C:4]#[N:5]>>[C:3][13C:4]=[N:5]", 
-"nitrile2": "[N:4]#[C:5]>>[N:4]=[13C:5]",
-"psuedo_bond": "[C:5]=[O:1]>>[C:5]=[13O:1]",
-# "alkylhalide" : "[CX4;CH,CH2:2][I,Br,Cl:3]>>[13C:2]",
-# "vinyl-sulfone" : "[C:3]=[C:4][S:5](=O)=O>>[13C:3][C:4][S:5](=O)=O", # for CYS rxn; might be diff for HIS (Schneider, Grabowsky 2015)
-# "acrylamide" : "[C:2]=[C:3]-C(=O)-[N:4]>>[13C:3]-[C:2]-C(=O)-[N:4]",
+WARHEAD_REACTIONS = {
+    # Triazine-specific nitrile: requires the nitrile C to be attached to an
+    # aromatic ring C that has two aromatic-N neighbours ([c;r6](:n)(:n)) --
+    # the unique signature of a 1,3,5-triazine ring carbon.
+    #
+    # The old generic SMARTS ([C:3][C:4]#[N:5] / [N:4]#[C:5]) matched the
+    # FIRST nitrile found anywhere in the molecule, so when a building-block
+    # CN group was present alongside the triazine-CN warhead, Boltz-2 covalently
+    # bonded to the wrong atom.  This tighter pattern fires only on the
+    # triazine-CN warhead and is unambiguous for the TgCPL cyanamide series.
+    "nitrile":     "[c;r6:3](:n)(:n)[C:4]#[N:5]>>[c:3][13C:4]=[N:5]",
+    "nitrile2":    "[N:4]#[C:5][c;r6](:n)(:n)>>[N:4]=[13C:5]",
+    "psuedo_bond": "[C:5]=[O:1]>>[C:5]=[13O:1]",
+    # Warheads below are unused in the TgCPL triazine-nitrile campaign:
+    # "alkylhalide" : "[CX4;CH,CH2:2][I,Br,Cl:3]>>[13C:2]",
+    # "vinyl-sulfone" : "[C:3]=[C:4][S:5](=O)=O>>[13C:3][C:4][S:5](=O)=O", # for CYS rxn; might be diff for HIS (Schneider, Grabowsky 2015)
+    # "acrylamide"  : "[C:2]=[C:3]-C(=O)-[N:4]>>[13C:3]-[C:2]-C(=O)-[N:4]",
 }
 WARHEAD_REACTANTS = {name: smarts.split(">>")[0] for name, smarts in WARHEAD_REACTIONS.items()}
 compiled_reactants = {name: Chem.MolFromSmarts(smarts) for name, smarts in WARHEAD_REACTANTS.items()}
