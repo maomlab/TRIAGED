@@ -271,12 +271,23 @@ def run_plip_analysis(cif_dir, output_dir, protein_name, records, COVALENT, rece
         # CIF → PDB via gemmi
         try:
             st = gemmi.read_structure(str(cif_path))
+            # PDB format requires single-character chain IDs.
+            # Boltz-2 may name the ligand chain 'LIG' or similar.
+            # Assign: first chain → 'A' (protein), second → 'B' (ligand).
+            chain_letters = iter('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+            for model in st:
+                name_map = {}
+                for chain in model:
+                    if chain.name not in name_map:
+                        name_map[chain.name] = next(chain_letters)
+                    chain.name = name_map[chain.name]
+            # Mark entity types after renaming
             for model in st:
                 for chain in model:
                     for res in chain:
                         if chain.name == 'B':
                             res.entity_type = gemmi.EntityType.NonPolymer
-                        elif chain.name == 'A':
+                        else:
                             res.entity_type = gemmi.EntityType.Polymer
             st.write_pdb(str(pdb_path))
         except Exception as e:
